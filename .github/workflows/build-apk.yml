@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: دریافت پروژه از GitHub
         uses: actions/checkout@v6
@@ -34,12 +34,10 @@ jobs:
 
           ARCHIVE="$GITHUB_WORKSPACE/QB_Android_Project.zip"
           EXTRACT_DIR="$RUNNER_TEMP/qb-project"
-
           if [[ ! -s "$ARCHIVE" ]]; then
             echo "::error::فایل QB_Android_Project.zip در ریشه مخزن پیدا نشد."
             exit 1
           fi
-
           mkdir -p "$EXTRACT_DIR"
           unzip -q -o "$ARCHIVE" -d "$EXTRACT_DIR"
 
@@ -47,7 +45,6 @@ jobs:
           if [[ -z "$SETTINGS_FILE" ]]; then
             SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f -name settings.gradle.kts -print -quit)"
           fi
-
           if [[ -n "$SETTINGS_FILE" ]]; then
             PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
           else
@@ -56,21 +53,265 @@ jobs:
               BUILD_FILE="$(find "$EXTRACT_DIR" -type f -name build.gradle.kts -print -quit)"
             fi
             PROJECT_DIR=""
-            if [[ -n "$BUILD_FILE" ]]; then
-              PROJECT_DIR="$(dirname "$BUILD_FILE")"
-            fi
+            if [[ -n "$BUILD_FILE" ]]; then PROJECT_DIR="$(dirname "$BUILD_FILE")"; fi
           fi
-
           if [[ -z "$PROJECT_DIR" ]]; then
             echo "::error::فایل‌های Gradle در ZIP پیدا نشدند."
-            echo "محتویات استخراج‌شده:"
             find "$EXTRACT_DIR" -maxdepth 5 -type f | head -100
             exit 1
           fi
-
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "پوشه پروژه: $PROJECT_DIR"
           ls -la "$PROJECT_DIR"
+
+      - name: دانلود فونت فارسی و مجوز آن
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.project.outputs.project_dir }}"
+          ASSET_DIR="$PROJECT_DIR/app/src/main/assets"
+          mkdir -p "$ASSET_DIR"
+          FONT_URL="https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/fonts/variable/Vazirmatn%5Bwght%5D.ttf"
+          if ! curl --fail --location --retry 3 --connect-timeout 20 "$FONT_URL" -o "$ASSET_DIR/Vazirmatn-Variable.ttf"; then
+            FONT_URL="https://raw.githubusercontent.com/rastikerdar/vazirmatn/master/fonts/variable/Vazirmatn%5Bwght%5D.ttf"
+            curl --fail --location --retry 3 --connect-timeout 20 "$FONT_URL" -o "$ASSET_DIR/Vazirmatn-Variable.ttf"
+          fi
+          curl --fail --location --retry 3 --connect-timeout 20 \
+            "https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003/OFL.txt" \
+            -o "$ASSET_DIR/Vazirmatn-OFL.txt"
+          SIZE="$(wc -c < "$ASSET_DIR/Vazirmatn-Variable.ttf")"
+          if [[ "$SIZE" -lt 100000 ]]; then
+            echo "::error::فایل فونت دانلودشده کامل نیست."
+            exit 1
+          fi
+          echo "فونت آفلاین وزیرمتن آماده شد: $SIZE bytes"
+
+      - name: اصلاح تایمر، اندازه متن و جداسازی PDF از سؤال‌ها
+        shell: bash
+        run: |
+          set -euo pipefail
+          HTML_FILE="${{ steps.project.outputs.project_dir }}/app/src/main/assets/index.html"
+          python3 - "$HTML_FILE" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding="utf-8")
+
+          def once(old, new, label):
+              global text
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(label + ": expected one match, found " + str(count))
+              text = text.replace(old, new, 1)
+
+          def function_block(start, end, new, label):
+              global text
+              pattern = re.compile(re.escape(start) + r".*?(?=" + re.escape(end) + r")", re.S)
+              text, count = pattern.subn(lambda _: new, text, count=1)
+              if count != 1:
+                  raise SystemExit("Could not patch " + label)
+
+          text, removed = re.subn(r',\s*"sourcePage"\s*:\s*\d+', "", text)
+          if removed < 600 or "sourcePage" in text:
+              raise SystemExit("Unexpected PDF metadata count: " + str(removed))
+
+          once(
+              'font-family:Vazirmatn,"IRANSansX",Shabnam,Tahoma,sans-serif',
+              "font-family:'VazirmatnQB',Vazirmatn," + chr(34) + "IRANSansX" + chr(34) + ",Shabnam,Tahoma,sans-serif",
+              "body font family"
+          )
+          once(
+              "*{box-sizing:border-box}",
+              "@font-face{font-family:'VazirmatnQB';src:url('Vazirmatn-Variable.ttf') format('truetype');font-style:normal;font-weight:100 900;font-display:swap}\n*{box-sizing:border-box}",
+              "font face"
+          )
+          once(
+              ".qtext{font-size:clamp(17px,1.8vw,21px);",
+              ".qtext{font-size:var(--question-font,19px);",
+              "question font size"
+          )
+          once(
+              ".qtext::selection{background:#c4eeff}",
+              ".qtext::selection{background:#c4eeff}.font-preview{background:var(--paper2);border:1px solid var(--line);border-radius:14px;padding:13px 15px;margin-top:12px;font-size:var(--question-font,19px);font-weight:600;line-height:2}",
+              "font preview style"
+          )
+          once(
+              ".opt{border:1px solid var(--line);border-radius:14px;background:var(--paper2);color:var(--ink);padding:11px;font-size:15px;",
+              ".opt{border:1px solid var(--line);border-radius:14px;background:var(--paper2);color:var(--ink);padding:11px;font-size:clamp(14px,var(--question-font,19px),23px);",
+              "option font size"
+          )
+          once(
+              '<option value="default">از تنظیمات (حداقل ۶۰ ثانیه)</option>',
+              '<option value="default">از تنظیمات پیش‌فرض</option>',
+              "setup timer label"
+          )
+          once(
+              '</div><div class="divider"></div><div class="row"><button class="btn primary" onclick="saveSettings()">ذخیره تنظیمات</button>',
+              '</div><div class="font-preview" id="fontPreview">نمونهٔ اندازهٔ متن سؤال: فعالیت و ساختار یاخته‌ها</div><div class="divider"></div><div class="row"><button class="btn primary" onclick="saveSettings()">ذخیره تنظیمات</button>',
+              "font preview markup"
+          )
+
+          function_block(
+              "function initSettings(){",
+              "function saveSettings(",
+              """function getDefaultSeconds(){const n=Number(settings?.seconds??60);return Number.isFinite(n)&&n>=0?Math.max(0,Math.min(3600,Math.floor(n))):60;}
+          function initSettings(){settings.seconds=getDefaultSeconds();const f=Number(settings.font);settings.font=[17,19,21,23].includes(f)?f:19;document.body.dataset.theme=settings.theme||'light';document.documentElement.style.setProperty('--font',settings.font+'px');document.documentElement.style.setProperty('--question-font',settings.font+'px');document.getElementById('themeSelect').value=settings.theme||'light';document.getElementById('defaultSeconds').value=String(settings.seconds);document.getElementById('fontSize').value=String(settings.font);document.getElementById('defaultNegative').value=String(settings.negative||0);}
+          """,
+              "settings initialization"
+          )
+          function_block(
+              "function saveSettings(",
+              "function resetSettings(",
+              """function saveSettings(show=true){settings.theme=document.getElementById('themeSelect').value;const secs=Number(document.getElementById('defaultSeconds').value);settings.seconds=Number.isFinite(secs)&&secs>=0?Math.max(0,Math.min(3600,Math.floor(secs))):60;const font=Number(document.getElementById('fontSize').value);settings.font=[17,19,21,23].includes(font)?font:19;settings.negative=Number(document.getElementById('defaultNegative').value)||0;document.body.dataset.theme=settings.theme;document.documentElement.style.setProperty('--font',settings.font+'px');document.documentElement.style.setProperty('--question-font',settings.font+'px');save(STORAGE.settings,settings);updateSetupEstimate();if(show)toast('تنظیمات ذخیره شد.');}
+          """,
+              "settings persistence"
+          )
+          function_block(
+              "function updateSetupEstimate(){",
+              "function startTest(){",
+              """function updateSetupEstimate(){
+           const c=document.getElementById('setupCount')?.value||'all';
+           const ch=Number(document.getElementById('setupChapter')?.value)||0;
+           const order=document.getElementById('setupOrder')?.value||'sequential';
+           let pool=BANK.filter(q=>!ch||q.chapter===ch);
+           if(order==='wrong'){const ids=new Set(history.flatMap(h=>h.wrongIds||[]));pool=pool.filter(q=>ids.has(q.id));}
+           if(order==='marked'){const ids=new Set(marks);pool=pool.filter(q=>ids.has(q.id));}
+           const n=c==='all'?pool.length:Math.min(Math.max(0,parseInt(c,10)||0),pool.length);
+           const sv=document.getElementById('setupSeconds')?.value||'default';
+           const sec=sv==='default'?getDefaultSeconds():Math.max(0,Math.min(3600,Math.floor(Number(sv)||0)));
+           const total=n*sec;const el=document.getElementById('setupEstimate');if(!el)return;
+           el.textContent=sec===0?'بدون محدودیت زمانی · '+fa(n)+' سؤال انتخاب شده':'زمان تقریبی کل: '+fa(Math.floor(total/60))+' دقیقه و '+fa(total%60)+' ثانیه برای '+fa(n)+' سؤال (هر سؤال '+fa(sec)+' ثانیه)';
+          }
+          """,
+              "setup estimate"
+          )
+          function_block(
+              "function startTest(){",
+              "function shuffle(",
+              """function startTest(){
+           if(timerInt){clearInterval(timerInt);timerInt=null;}timerDeadline=0;
+           const chap=Number(document.getElementById('setupChapter').value)||0;
+           const countValue=String(document.getElementById('setupCount').value||'all');
+           const order=document.getElementById('setupOrder').value;
+           mode=document.getElementById('setupMode').value||'exam';
+           negative=Number(document.getElementById('setupNegative').value)||0;
+           const secSel=document.getElementById('setupSeconds').value;
+           const selectedSeconds=secSel==='default'?getDefaultSeconds():Number(secSel);
+           secPerQ=Number.isFinite(selectedSeconds)?Math.max(0,Math.min(3600,Math.floor(selectedSeconds))):getDefaultSeconds();
+           let pool=BANK.filter(q=>!chap||Number(q.chapter)===chap);
+           if(order==='wrong'){const ids=new Set(history.flatMap(h=>h.wrongIds||[]));pool=pool.filter(q=>ids.has(q.id));}
+           if(order==='marked'){const ids=new Set(marks);pool=pool.filter(q=>ids.has(q.id));}
+           if(!pool.length){toast('برای این فصل یا فیلتر سؤالی پیدا نشد.');return;}
+           if(countValue==='all')questionIds=pool.map(q=>q.id);
+           else {
+             const requested=parseInt(countValue,10);
+             if(!Number.isFinite(requested)||requested<1){toast('تعداد سؤال انتخاب‌شده معتبر نیست.');return;}
+             let candidates=pool.slice();
+             if(order==='random'||order==='wrong'||order==='marked')shuffle(candidates);
+             questionIds=candidates.slice(0,Math.min(requested,candidates.length)).map(q=>q.id);
+           }
+           if(order==='random'&&countValue==='all')shuffle(questionIds);
+           if(!questionIds.length){toast('هیچ سؤالی برای شروع آزمون انتخاب نشد.');return;}
+           currentIndex=0;sessionAnswers={};sessionMarked={};testStart=Date.now();secondsLeft=secPerQ;
+           current={title:chap?('فصل '+chap+' · آزمون QB'):'آزمون جامع QB دهم ۱ تا ۳',chapter:chap,mode,ids:questionIds.slice(),answers:sessionAnswers,marked:sessionMarked,remaining:{},start:testStart,sec:secPerQ,negative,timerVersion:2};
+           if(secPerQ>0)current.remaining[questionIds[0]]=secPerQ;
+           saveProgress();showTab('test');renderQuestion();
+          }
+          """,
+              "start test"
+          )
+          function_block(
+              "function renderQuestion(){",
+              "function answer(",
+              """function renderQuestion(){
+           if(!current)return;
+           if(timerInt){clearInterval(timerInt);timerInt=null;}timerDeadline=0;
+           let q=qnow();if(!q){finishTest();return;}
+           document.getElementById('testTitle').textContent=current.title;
+           document.getElementById('testSub').textContent=q.chapterTitle+' · شمارهٔ اصلی سؤال '+fa(q.id);
+           document.getElementById('testModePill').textContent=mode==='exam'?'آزمون':'حل و بررسی';
+           document.getElementById('qPosition').textContent='سؤال '+fa(currentIndex+1)+' از '+fa(questionIds.length)+' · شماره QB '+fa(q.id);
+           document.getElementById('qText').textContent=q.text;
+           let selected=sessionAnswers[q.id]||null;
+           document.querySelectorAll('.opt').forEach(b=>{b.className='opt';if(selected===Number(b.dataset.v))b.classList.add('selected');if(mode==='study'&&selected&&q.correct){if(Number(b.dataset.v)===q.correct)b.classList.add('correct');else if(Number(b.dataset.v)===selected)b.classList.add('wrong');}});
+           document.getElementById('markBtn').textContent=(sessionMarked[q.id]||marks.includes(q.id))?'★ نشان‌شده':'☆ نشان‌گذاری';
+           let fb=document.getElementById('instantFeedback');fb.classList.add('hidden');if(mode==='study'&&selected)showFeedback(q,selected);
+           document.getElementById('testProgress').style.width=((currentIndex+1)/questionIds.length*100)+'%';
+           renderQuestionNav();updateLiveStats();
+           if(secPerQ>0){
+             if(!current.remaining||typeof current.remaining!=='object')current.remaining={};
+             const saved=Number(current.remaining[q.id]);
+             const hasSaved=Object.prototype.hasOwnProperty.call(current.remaining,q.id)&&Number.isFinite(saved);
+             secondsLeft=hasSaved?Math.max(0,Math.min(secPerQ,Math.floor(saved))):secPerQ;
+             current.remaining[q.id]=secondsLeft;timerDeadline=Date.now()+secondsLeft*1000;updateTimer();
+             if(secondsLeft>0){
+               timerInt=setInterval(()=>{
+                 if(!current||qnow()?.id!==q.id){clearInterval(timerInt);timerInt=null;timerDeadline=0;return;}
+                 const next=Math.max(0,Math.ceil((timerDeadline-Date.now())/1000));
+                 if(next!==secondsLeft){secondsLeft=next;current.remaining[q.id]=secondsLeft;saveProgress();updateTimer();}
+                 if(next===0){clearInterval(timerInt);timerInt=null;timerDeadline=0;toast('زمان این سؤال تمام شد؛ سؤال بعدی نمایش داده می‌شود.');nextQuestion(true);}
+               },200);
+             }
+           }else{secondsLeft=0;document.getElementById('timer').textContent='بدون محدودیت';document.getElementById('timer').classList.remove('low');}
+          }
+          function updateTimer(){secondsLeft=Math.max(0,Math.floor(Number(secondsLeft)||0));let m=Math.floor(secondsLeft/60),s=secondsLeft%60;let t=document.getElementById('timer');t.textContent=fa(String(m).padStart(2,'0'))+':'+fa(String(s).padStart(2,'0'));t.classList.toggle('low',secondsLeft<=10)}
+          """,
+              "question timer"
+          )
+          function_block(
+              "function saveProgress(){",
+              "function discardTest(",
+              """function saveProgress(){if(!current)return;current.index=currentIndex;current.answers=sessionAnswers;current.marked=sessionMarked;current.remaining=current.remaining||{};if(secPerQ>0&&qnow()){if(timerDeadline>0)secondsLeft=Math.max(0,Math.min(secPerQ,Math.ceil((timerDeadline-Date.now())/1000)));current.remaining[qnow().id]=Math.max(0,Math.min(secPerQ,Math.floor(Number(secondsLeft)||0)));}current.timerVersion=2;current.savedAt=Date.now();progress=current;save(STORAGE.progress,progress);}
+          function resumeTest(){if(!progress)return;current=progress;questionIds=current.ids||[];currentIndex=Math.max(0,Math.min(questionIds.length-1,Number(current.index)||0));sessionAnswers=current.answers||{};sessionMarked=current.marked||{};mode=current.mode||'exam';negative=Number(current.negative)||0;const oldSec=Number(current.sec??getDefaultSeconds());secPerQ=Number.isFinite(oldSec)?Math.max(0,Math.min(3600,Math.floor(oldSec))):getDefaultSeconds();current.sec=secPerQ;current.remaining=current.remaining||{};
+           if(secPerQ>0&&Number(current.timerVersion||0)<2){for(const id of questionIds){const saved=Number(current.remaining[id]);if(!sessionAnswers[id]&&(!Number.isFinite(saved)||saved<=0))current.remaining[id]=secPerQ;}}
+           current.timerVersion=2;timerDeadline=0;showTab('test');renderQuestion();}
+          """,
+              "progress save and resume"
+          )
+
+          once("secPerQ=60,reviewResult=null;", "secPerQ=60,reviewResult=null,timerDeadline=0;", "timer deadline state")
+          once(
+              " if(timerInt){clearInterval(timerInt);timerInt=null;}\n secondsLeft=0;",
+              " if(timerInt){clearInterval(timerInt);timerInt=null;}\n timerDeadline=0;secondsLeft=0;",
+              "finish timer cleanup"
+          )
+          once(
+              "function showBankQuestion(id){let q=BANK.find(x=>x.id===id);if(!q)return;current=",
+              "function showBankQuestion(id){let q=BANK.find(x=>x.id===id);if(!q)return;if(timerInt){clearInterval(timerInt);timerInt=null;}timerDeadline=0;current=",
+              "bank review timer cleanup"
+          )
+
+          text, count = re.subn(
+              r"document\.getElementById\('setupCount'\)\.addEventListener\('change',updateEstimate\);.*?\nrestoreHome\(\);updateEstimate\(\);",
+              "restoreHome();updateSetupEstimate();",
+              text,
+              count=1,
+              flags=re.S
+          )
+          if count != 1:
+              raise SystemExit("Could not remove duplicate timer estimate handler")
+
+          text = text.replace(
+              "زمان پیش‌فرض هر سؤال ۶۰ ثانیه است؛ از تنظیمات می‌توانی آن را تغییر بدهی یا زمان را برداری.",
+              "زمان هر سؤال از تنظیمات پیش‌فرض خوانده می‌شود؛ می‌توانی آن را برای همین آزمون جداگانه تغییر بدهی یا بدون محدودیت انتخاب کنی."
+          )
+          text = text.replace(
+              '<li>سؤال‌هایی که صفحهٔ تصویری دارند، گزینهٔ «نمایش صفحهٔ اصلی» را دارند تا شکل و نمودار چاپ‌شده را دقیق ببینی.</li>',
+              '<li>در محیط آزمون، فایل PDF جداگانه داخل صورت سؤال نمایش داده نمی‌شود؛ متن سؤال و گزینه‌ها مستقل هستند.</li>'
+          )
+          path.write_text(text, encoding="utf-8")
+          print("QB HTML patched; removed " + str(removed) + " old PDF page references.")
+          print("HTML bytes: " + str(path.stat().st_size))
+          PY
+
+          test -s "$HTML_FILE"
+          grep -q "VazirmatnQB" "$HTML_FILE"
+          if grep -q "sourcePage" "$HTML_FILE"; then
+            echo "::error::PDF page metadata remains inside the question bank."
+            exit 1
+          fi
 
       - name: آماده‌سازی Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -83,27 +324,37 @@ jobs:
           set -euo pipefail
           gradle --no-daemon -p "${{ steps.project.outputs.project_dir }}" assembleDebug
 
-      - name: پیدا کردن APK ساخته‌شده
-        id: apk
+      - name: پیدا کردن APK و آماده‌سازی پروژه اصلاح‌شده
+        id: outputs
         shell: bash
         run: |
           set -euo pipefail
           PROJECT_DIR="${{ steps.project.outputs.project_dir }}"
           APK_PATH="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
-
           if [[ -z "$APK_PATH" ]]; then
             echo "::error::ساخت پایان یافت اما فایل APK پیدا نشد."
             find "$PROJECT_DIR" -type f -path '*/build/outputs/*' | head -100
             exit 1
           fi
-
+          FIXED_ZIP="$RUNNER_TEMP/QB_Android_Project_Fixed.zip"
+          cd "$PROJECT_DIR"
+          zip -qr "$FIXED_ZIP" . -x '*/build/*' '*/.gradle/*' '.gradle/*'
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "project_zip=$FIXED_ZIP" >> "$GITHUB_OUTPUT"
           echo "APK آماده است: $APK_PATH"
 
       - name: بارگذاری APK برای دانلود
         uses: actions/upload-artifact@v4
         with:
           name: QB-Dahom-debug-apk
-          path: ${{ steps.apk.outputs.apk_path }}
+          path: ${{ steps.outputs.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: بارگذاری پروژه Android اصلاح‌شده
+        uses: actions/upload-artifact@v4
+        with:
+          name: QB-Android-Project-Fixed
+          path: ${{ steps.outputs.outputs.project_zip }}
           if-no-files-found: error
           retention-days: 14
