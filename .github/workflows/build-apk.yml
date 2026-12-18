@@ -10,7 +10,7 @@ on:
       - '.github/workflows/build-apk.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -338,10 +338,27 @@ jobs:
           fi
           FIXED_ZIP="$RUNNER_TEMP/QB_Android_Project_Fixed.zip"
           cd "$PROJECT_DIR"
-          zip -qr "$FIXED_ZIP" . -x '*/build/*' '*/.gradle/*' '.gradle/*'
+          zip -qr "$FIXED_ZIP" . -x 'build/*' '*/build/*' '.gradle/*' '*/.gradle/*'
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "project_zip=$FIXED_ZIP" >> "$GITHUB_OUTPUT"
           echo "APK آماده است: $APK_PATH"
+
+      - name: ثبت پروژه اصلاح‌شده در مخزن GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "${{ steps.outputs.outputs.project_zip }}" "$GITHUB_WORKSPACE/QB_Android_Project.zip"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add QB_Android_Project.zip
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish corrected QB Android project [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "Project ZIP is already up to date."
+          fi
 
       - name: بارگذاری APK برای دانلود
         uses: actions/upload-artifact@v4
